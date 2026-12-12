@@ -1,0 +1,528 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RemoteFile · 被控端</title>
+<style>
+  :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --fg:#e6e8ee; --dim:#8b93a7; --ok:#3fb950; --err:#f85149; --acc:#388bfd; --warn:#d29922; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); }
+  .wrap { max-width:720px; margin:0 auto; padding:32px 20px; }
+  h1 { font-size:19px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:24px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:20px; margin-bottom:16px; }
+  .row { display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
+  button { background:var(--acc); color:#fff; border:0; border-radius:8px; padding:9px 16px; font-size:14px; cursor:pointer; transition:filter .15s; }
+  button:hover:not(:disabled) { filter:brightness(1.1); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button.ghost { background:transparent; border:1px solid var(--line); color:var(--fg); }
+  button.ghost:hover:not(:disabled) { background:#1e222b; }
+  input { background:#0d0f13; border:1px solid var(--line); color:var(--fg); border-radius:8px; padding:9px 12px; font-size:14px; width:100%; outline:none; }
+  input:focus { border-color:var(--acc); }
+  label { display:block; font-size:12px; color:var(--dim); margin-bottom:6px; }
+  .field { margin-bottom:14px; }
+  .kv { display:grid; grid-template-columns:92px 1fr; gap:8px 12px; font-size:13px; }
+  .kv dt { color:var(--dim); }
+  .kv dd { margin:0; word-break:break-all; font-family:ui-monospace,Menlo,Consolas,monospace; }
+  .dot { display:inline-block; width:8px; height:8px; border-radius:50%; background:var(--dim); margin-right:6px; vertical-align:middle; }
+  .dot.on { background:var(--ok); box-shadow:0 0 6px var(--ok); }
+  .dot.err { background:var(--err); }
+  .dot.wait { background:var(--warn); }
+  #log { font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; color:var(--dim);
+         max-height:220px; overflow:auto; white-space:pre-wrap; word-break:break-all; line-height:1.7; }
+  .hidden { display:none !important; }
+  .hint { font-size:12px; color:var(--dim); margin-top:8px; }
+  .warn { color:var(--warn); }
+  .uid-row { display:flex; gap:10px; align-items:center; }
+  .uid-row input { font-family:ui-monospace,Menlo,Consolas,monospace; letter-spacing:3px; font-size:17px; text-align:center; }
+  .badge { font-size:11px; padding:2px 8px; border-radius:20px; border:1px solid var(--line); color:var(--dim); }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>RemoteFile · 被控端</h1>
+  <div class="sub">选择工作区目录，本页代理该目录的读写请求。</div>
+
+  <!-- 工作区 -->
+  <div class="card">
+    <div class="field" style="margin-bottom:0">
+      <label>工作区目录</label>
+      <div class="row">
+        <button id="btn-pick">选择工作区…</button>
+        <span id="ws-name" style="color:var(--dim)">未选择</span>
+      </div>
+      <div class="hint">需要 Chrome / Edge。授权后可随时更换。</div>
+    </div>
+  </div>
+
+  <!-- 连接配置 -->
+  <div class="card hidden" id="card-config">
+    <div class="field">
+      <label>UID（固定不变，点「刷新」才会重新生成）</label>
+      <div class="uid-row">
+        <input id="in-uid" readonly>
+        <button id="btn-refresh" class="ghost" title="重新生成 UID">刷新</button>
+        <button id="btn-copy" class="ghost" title="复制 UID">复制</button>
+      </div>
+    </div>
+    <div class="field">
+      <label>密码（可选，留空表示无需密码）</label>
+      <input id="in-pass" type="text" placeholder="留空表示不设密码">
+    </div>
+    <div class="field">
+      <label>服务地址</label>
+      <input id="in-host" value="wss://remote-file.caldson.us.ci/api/agent">
+    </div>
+    <div class="row">
+      <button id="btn-connect">连接</button>
+      <button id="btn-disconnect" class="ghost hidden">断开</button>
+    </div>
+  </div>
+
+  <!-- 状态 -->
+  <div class="card hidden" id="card-status">
+    <dl class="kv">
+      <dt>状态</dt><dd><span class="dot" id="dot"></span><span id="status-text">未连接</span></dd>
+      <dt>UID</dt><dd id="show-uid">—</dd>
+      <dt>工作区</dt><dd id="show-ws">—</dd>
+      <dt>最近操作</dt><dd id="show-last">—</dd>
+    </dl>
+  </div>
+
+  <!-- 日志 -->
+  <div class="card hidden" id="card-log">
+    <label>日志</label>
+    <div id="log"></div>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const DB_NAME = "remotefiles";
+  const STORE = "handles";
+  const KEY_DIR = "workspace";
+
+  const LS_UID = "rf_uid";
+  const LS_PASS = "rf_pass";
+  const LS_HOST = "rf_host";
+
+  const $ = (id) => document.getElementById(id);
+  const el = {
+    btnPick: $("btn-pick"), wsName: $("ws-name"),
+    cardConfig: $("card-config"), cardStatus: $("card-status"), cardLog: $("card-log"),
+    inUid: $("in-uid"), inPass: $("in-pass"), inHost: $("in-host"),
+    btnRefresh: $("btn-refresh"), btnCopy: $("btn-copy"),
+    btnConnect: $("btn-connect"), btnDisconnect: $("btn-disconnect"),
+    dot: $("dot"), statusText: $("status-text"),
+    showUid: $("show-uid"), showWs: $("show-ws"), showLast: $("show-last"),
+    log: $("log"),
+  };
+
+  let dirHandle = null;
+  let ws = null;
+  let reconnectTimer = null;
+  let manualClose = false;
+
+  // ---------- 基础工具 ----------
+  function log(msg) {
+    const t = new Date().toLocaleTimeString();
+    el.log.textContent += `[${t}] ${msg}\n`;
+    el.log.scrollTop = el.log.scrollHeight;
+  }
+
+  function setStatus(state, text) {
+    el.dot.className = "dot" + (state ? " " + state : "");
+    el.statusText.textContent = text;
+  }
+
+  function setLast(text) { el.showLast.textContent = text; }
+
+  function genUid() {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    const buf = new Uint8Array(9);
+    crypto.getRandomValues(buf);
+    let s = "";
+    for (let i = 0; i < 9; i++) s += chars[buf[i] % chars.length];
+    return s;
+  }
+
+  // ---------- IndexedDB ----------
+  function openDb() {
+    return new Promise((res, rej) => {
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+  }
+
+  async function idbPut(key, val) {
+    const db = await openDb();
+    return new Promise((res, rej) => {
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).put(val, key);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  async function idbGet(key) {
+    const db = await openDb();
+    return new Promise((res, rej) => {
+      const tx = db.transaction(STORE, "readonly");
+      const req = tx.objectStore(STORE).get(key);
+      req.onsuccess = () => res(req.result || null);
+      req.onerror = () => rej(req.error);
+    });
+  }
+
+  async function idbDel(key) {
+    const db = await openDb();
+    return new Promise((res, rej) => {
+      const tx = db.transaction(STORE, "readwrite");
+      tx.objectStore(STORE).delete(key);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  }
+
+  // ---------- 路径 ----------
+  function splitPath(p) {
+    return String(p || "").replace(/\\/g, "/").split("/").filter((s) => s && s !== ".");
+  }
+
+  async function getDir(pathStr, create = false) {
+    let cur = dirHandle;
+    for (const seg of splitPath(pathStr)) {
+      cur = await cur.getDirectoryHandle(seg, { create });
+    }
+    return cur;
+  }
+
+  async function resolveFile(pathStr, create = false) {
+    const segs = splitPath(pathStr);
+    if (!segs.length) throw new Error("empty_path");
+    const name = segs.pop();
+    const parent = await getDir(segs.join("/"), create);
+    return { parent, name };
+  }
+
+  // ---------- 工作区操作 ----------
+  async function ensurePermission() {
+    if (!dirHandle) throw new Error("no_workspace");
+    const opts = { mode: "readwrite" };
+    if ((await dirHandle.queryPermission(opts)) === "granted") return;
+    if ((await dirHandle.requestPermission(opts)) === "granted") return;
+    throw new Error("permission_denied");
+  }
+
+  async function copyDirRecursive(src, dst) {
+    for await (const [name, h] of src.entries()) {
+      if (h.kind === "directory") {
+        const nd = await dst.getDirectoryHandle(name, { create: true });
+        await copyDirRecursive(h, nd);
+      } else {
+        const file = await h.getFile();
+        const nf = await dst.getFileHandle(name, { create: true });
+        const w = await nf.createWritable();
+        await w.write(file);
+        await w.close();
+      }
+    }
+  }
+
+  const ops = {
+    async read(cmd) {
+      const { parent, name } = await resolveFile(cmd.path);
+      const fh = await parent.getFileHandle(name);
+      const file = await fh.getFile();
+      return { ok: true, content: await file.text(), size: file.size };
+    },
+
+    async write(cmd) {
+      const { parent, name } = await resolveFile(cmd.path, true);
+      const fh = await parent.getFileHandle(name, { create: true });
+      const w = await fh.createWritable();
+      const content = cmd.content ?? "";
+      await w.write(content);
+      await w.close();
+      return { ok: true, bytes: new Blob([content]).size };
+    },
+
+    async touch(cmd) {
+      const { parent, name } = await resolveFile(cmd.path, true);
+      let existed = true;
+      try { await parent.getFileHandle(name); }
+      catch { existed = false; }
+      if (!existed) await parent.getFileHandle(name, { create: true });
+      return { ok: true, existed };
+    },
+
+    async mkdir(cmd) {
+      const segs = splitPath(cmd.path);
+      if (!segs.length) return { ok: false, error: "empty_path" };
+      const name = segs.pop();
+      const parent = await getDir(segs.join("/"), true);
+      let existed = true;
+      try { await parent.getDirectoryHandle(name); }
+      catch { existed = false; }
+      if (!existed) await parent.getDirectoryHandle(name, { create: true });
+      return { ok: true, existed };
+    },
+
+    async list(cmd) {
+      const d = await getDir(cmd.path || ".");
+      const items = [];
+      for await (const [name, h] of d.entries()) {
+        if (h.kind === "directory") {
+          items.push({ name, dir: true, size: 0 });
+        } else {
+          let size = 0;
+          try { size = (await h.getFile()).size; } catch {}
+          items.push({ name, dir: false, size });
+        }
+      }
+      items.sort((a, b) => (a.dir === b.dir ? a.name.localeCompare(b.name) : a.dir ? -1 : 1));
+      return { ok: true, items };
+    },
+
+    async delete_file(cmd) {
+      const { parent, name } = await resolveFile(cmd.path);
+      try { await parent.getFileHandle(name); }
+      catch { return { ok: false, error: "not_found" }; }
+      await parent.removeEntry(name);
+      return { ok: true };
+    },
+
+    async delete_dir(cmd) {
+      const { parent, name } = await resolveFile(cmd.path);
+      try { await parent.getDirectoryHandle(name); }
+      catch { return { ok: false, error: "not_found" }; }
+      await parent.removeEntry(name, { recursive: true });
+      return { ok: true };
+    },
+
+    async rename(cmd) {
+      const src = cmd.path;
+      const dst = cmd.content;
+      if (!dst) return { ok: false, error: "missing_target" };
+      if (src === dst) return { ok: true };
+
+      const { parent: sp, name: sn } = await resolveFile(src);
+      let isDir = false, sfh = null;
+      try { sfh = await sp.getFileHandle(sn); }
+      catch {
+        try { await sp.getDirectoryHandle(sn); isDir = true; }
+        catch { return { ok: false, error: "source_not_found" }; }
+      }
+
+      const { parent: dp, name: dn } = await resolveFile(dst, true);
+      try { await dp.getFileHandle(dn); return { ok: false, error: "target_exists" }; } catch {}
+      try { await dp.getDirectoryHandle(dn); return { ok: false, error: "target_exists" }; } catch {}
+
+      if (isDir) {
+        const srcDir = await sp.getDirectoryHandle(sn);
+        const dstDir = await dp.getDirectoryHandle(dn, { create: true });
+        await copyDirRecursive(srcDir, dstDir);
+        await sp.removeEntry(sn, { recursive: true });
+      } else {
+        const file = await sfh.getFile();
+        const nfh = await dp.getFileHandle(dn, { create: true });
+        const w = await nfh.createWritable();
+        await w.write(file);
+        await w.close();
+        await sp.removeEntry(sn);
+      }
+      return { ok: true };
+    },
+  };
+
+  async function handleCommand(cmd) {
+    const fn = ops[cmd.op];
+    if (!fn) return { ok: false, error: "unknown_op" };
+    try {
+      await ensurePermission();
+      const res = await fn(cmd);
+      setLast(`${cmd.op} ${cmd.path || ""} → ${res.ok ? "ok" : res.error}`);
+      return res;
+    } catch (e) {
+      const msg = String((e && e.message) || e);
+      setLast(`${cmd.op} ${cmd.path || ""} → ${msg}`);
+      return { ok: false, error: msg };
+    }
+  }
+
+  // ---------- UID ----------
+  // 规则：localStorage 里有就一直用；没有才生成。只有点「刷新」才换新的。
+  function loadOrCreateUid() {
+    let uid = localStorage.getItem(LS_UID);
+    if (!uid || !/^[A-Z0-9]{9}$/.test(uid)) {
+      uid = genUid();
+      localStorage.setItem(LS_UID, uid);
+    }
+    return uid;
+  }
+
+  function applyUid(uid) {
+    el.inUid.value = uid;
+    el.showUid.textContent = uid;
+  }
+
+  // ---------- WebSocket ----------
+  function connect() {
+    if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+
+    const uid = el.inUid.value.trim();
+    const pass = el.inPass.value;
+    const host = el.inHost.value.trim();
+    if (!uid || !host) { log("缺少 UID 或服务地址"); return; }
+
+    localStorage.setItem(LS_PASS, pass);
+    localStorage.setItem(LS_HOST, host);
+
+    const url = `${host}?uid=${encodeURIComponent(uid)}&password=${encodeURIComponent(pass)}`;
+    log(`连接 ${url.replace(/password=[^&]*/, "password=***")}`);
+    setStatus("wait", "连接中…");
+
+    ws = new WebSocket(url);
+
+    ws.onopen = () => {
+      log("已连接");
+      setStatus("on", "已连接");
+      el.btnConnect.classList.add("hidden");
+      el.btnDisconnect.classList.remove("hidden");
+      manualClose = false;
+    };
+
+    ws.onmessage = async (ev) => {
+      let cmd;
+      try { cmd = JSON.parse(ev.data); }
+      catch { log("收到非法 JSON"); return; }
+
+      const res = await handleCommand(cmd);
+      res.id = cmd.id;
+      try { ws.send(JSON.stringify(res)); }
+      catch (e) { log("回传失败：" + e.message); }
+    };
+
+    ws.onerror = () => log("WebSocket 错误");
+
+    ws.onclose = () => {
+      log("连接关闭");
+      setStatus("err", "已断开");
+      el.btnConnect.classList.remove("hidden");
+      el.btnDisconnect.classList.add("hidden");
+      if (!manualClose) {
+        clearTimeout(reconnectTimer);
+        reconnectTimer = setTimeout(() => { log("5 秒后重连…"); connect(); }, 5000);
+      }
+    };
+  }
+
+  function disconnect() {
+    manualClose = true;
+    clearTimeout(reconnectTimer);
+    if (ws) { try { ws.close(); } catch {} ws = null; }
+    setStatus("", "未连接");
+  }
+
+  // ---------- 界面切换 ----------
+  function showMain(wsName) {
+    el.wsName.textContent = wsName;
+    el.wsName.classList.remove("warn");
+    el.cardConfig.classList.remove("hidden");
+    el.cardStatus.classList.remove("hidden");
+    el.cardLog.classList.remove("hidden");
+    el.showWs.textContent = wsName;
+  }
+
+  // ---------- 初始化 ----------
+  async function init() {
+    // UID：固定不变
+    applyUid(loadOrCreateUid());
+
+    // 密码 / 地址
+    el.inPass.value = localStorage.getItem(LS_PASS) || "";
+    el.inHost.value = localStorage.getItem(LS_HOST) || "wss://remote-file.caldson.us.ci/api/agent";
+
+    // 刷新 UID
+    el.btnRefresh.onclick = () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        if (!confirm("当前已连接，刷新 UID 会断开连接并使用新 UID，继续？")) return;
+        disconnect();
+      }
+      const uid = genUid();
+      localStorage.setItem(LS_UID, uid);
+      applyUid(uid);
+      log(`UID 已刷新：${uid}`);
+    };
+
+    // 复制 UID
+    el.btnCopy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(el.inUid.value);
+        log("UID 已复制");
+      } catch {
+        el.inUid.select();
+        document.execCommand("copy");
+        log("UID 已复制（降级方式）");
+      }
+    };
+
+    // 恢复工作区
+    try {
+      const h = await idbGet(KEY_DIR);
+      if (h) {
+        dirHandle = h;
+        const perm = await h.queryPermission({ mode: "readwrite" });
+        if (perm === "granted") {
+          showMain(h.name);
+          log(`已恢复工作区：${h.name}`);
+        } else {
+          el.wsName.textContent = `${h.name}（需重新授权）`;
+          el.wsName.classList.add("warn");
+          showMain(h.name);
+          el.wsName.textContent = `${h.name}（需重新授权）`;
+          el.wsName.classList.add("warn");
+        }
+      }
+    } catch (e) { log("恢复工作区失败：" + e.message); }
+
+    // 选择工作区
+    el.btnPick.onclick = async () => {
+      try {
+        if (dirHandle && (await dirHandle.queryPermission({ mode: "readwrite" })) !== "granted") {
+          const p = await dirHandle.requestPermission({ mode: "readwrite" });
+          if (p === "granted") { showMain(dirHandle.name); log("工作区已重新授权"); return; }
+        }
+        const h = await window.showDirectoryPicker({ mode: "readwrite" });
+        dirHandle = h;
+        await idbPut(KEY_DIR, h);
+        showMain(h.name);
+        log(`工作区已选择：${h.name}`);
+      } catch (e) {
+        if (e.name !== "AbortError") log("选择失败：" + e.message);
+      }
+    };
+
+    el.btnConnect.onclick = connect;
+    el.btnDisconnect.onclick = disconnect;
+
+    el.inPass.onchange = () => localStorage.setItem(LS_PASS, el.inPass.value);
+    el.inHost.onchange = () => localStorage.setItem(LS_HOST, el.inHost.value);
+  }
+
+  if (!window.showDirectoryPicker) {
+    document.querySelector(".wrap").innerHTML =
+      '<div class="card"><b>浏览器不支持</b><p class="hint">此页面需要 File System Access API，请使用 Chrome 或 Edge 打开。</p></div>';
+    return;
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

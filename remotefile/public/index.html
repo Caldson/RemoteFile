@@ -1,13 +1,147 @@
 <!DOCTYPE html>
-<html lang="en">
-	<head>
-		<meta charset="UTF-8" />
-		<meta name="viewport" content="width=device-width, initial-scale=1.0" />
-		<title>RemoteFile</title>
-	</head>
-	<body>
-		<h1 id="heading">RemoteFile</h1>
-		<script>
-		</script>
-	</body>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RemoteFile · 登录</title>
+<style>
+  :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --fg:#e6e8ee; --dim:#8b93a7; --ok:#3fb950; --err:#f85149; --acc:#388bfd; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center;
+         font:14px/1.6 system-ui,-apple-system,"Segoe UI",sans-serif; background:var(--bg); color:var(--fg); }
+  .box { width:100%; max-width:380px; padding:20px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:13px; margin-bottom:28px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:24px; }
+  .field { margin-bottom:16px; }
+  label { display:block; font-size:12px; color:var(--dim); margin-bottom:6px; }
+  input { width:100%; background:#0d0f13; border:1px solid var(--line); color:var(--fg);
+          border-radius:8px; padding:10px 12px; font-size:15px; outline:none; transition:border-color .15s; }
+  input:focus { border-color:var(--acc); }
+  #uid { letter-spacing:2px; text-transform:uppercase; font-family:ui-monospace,Menlo,Consolas,monospace; }
+  button { width:100%; background:var(--acc); color:#fff; border:0; border-radius:8px;
+           padding:11px; font-size:15px; cursor:pointer; transition:filter .15s; }
+  button:hover:not(:disabled) { filter:brightness(1.1); }
+  button:disabled { opacity:.5; cursor:not-allowed; }
+  .msg { margin-top:14px; font-size:13px; min-height:20px; }
+  .msg.err { color:var(--err); }
+  .msg.ok { color:var(--ok); }
+  .foot { margin-top:18px; text-align:center; font-size:12px; color:var(--dim); }
+  .foot a { color:var(--acc); text-decoration:none; }
+  .foot a:hover { text-decoration:underline; }
+</style>
+</head>
+<body>
+<div class="box">
+  <h1>RemoteFile</h1>
+  <div class="sub">输入被控端显示的 UID 与密码</div>
+
+  <div class="card">
+    <form id="form" autocomplete="off">
+      <div class="field">
+        <label for="uid">UID</label>
+        <input id="uid" name="uid" maxlength="9" placeholder="9 位字母数字" required>
+      </div>
+      <div class="field">
+        <label for="password">密码</label>
+        <input id="password" name="password" type="password" placeholder="无密码可留空">
+      </div>
+      <button id="submit" type="submit">登录</button>
+      <div class="msg" id="msg"></div>
+    </form>
+  </div>
+
+  <div class="foot">
+    <a href="/files.html">已有会话？前往文件管理</a>
+  </div>
+</div>
+
+<script>
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const form = $("form"), uidEl = $("uid"), passEl = $("password"),
+        btn = $("submit"), msg = $("msg");
+
+  const TOKEN_KEY = "rf_token";
+  const UID_KEY = "rf_uid";
+
+  function say(text, kind) {
+    msg.textContent = text;
+    msg.className = "msg" + (kind ? " " + kind : "");
+  }
+
+  function setBusy(b) {
+    btn.disabled = b;
+    btn.textContent = b ? "登录中…" : "登录";
+  }
+
+  // 已登录则直接跳转
+  (async () => {
+    const token = localStorage.getItem(TOKEN_KEY);
+    if (!token) return;
+    try {
+      const r = await fetch(`/api/whoami?token=${encodeURIComponent(token)}`);
+      const d = await r.json();
+      if (d.login) location.replace("/files.html");
+      else localStorage.removeItem(TOKEN_KEY);
+    } catch {}
+  })();
+
+  // UID 输入：自动大写、过滤非法字符
+  uidEl.addEventListener("input", () => {
+    const v = uidEl.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 9);
+    if (v !== uidEl.value) uidEl.value = v;
+  });
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+
+    const uid = uidEl.value.trim().toUpperCase();
+    const password = passEl.value;
+
+    if (uid.length !== 9) {
+      say("UID 应为 9 位字母或数字", "err");
+      uidEl.focus();
+      return;
+    }
+
+    setBusy(true);
+    say("");
+
+    try {
+      const r = await fetch("/api/login", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ uid, password }),
+      });
+      const d = await r.json();
+
+      if (!r.ok || !d.ok) {
+        const map = {
+          device_offline: "被控端不在线，请确认已启动并连接",
+          wrong_password: "密码错误",
+          missing_uid: "UID 不能为空",
+          invalid_token: "会话无效",
+        };
+        say(map[d.error] || `登录失败：${d.error || r.status}`, "err");
+        setBusy(false);
+        return;
+      }
+
+      localStorage.setItem(TOKEN_KEY, d.token);
+      localStorage.setItem(UID_KEY, d.uid);
+      say("登录成功，正在跳转…", "ok");
+      setTimeout(() => location.replace("/files.html"), 300);
+    } catch (err) {
+      say("网络错误：" + err.message, "err");
+      setBusy(false);
+    }
+  });
+
+  uidEl.focus();
+})();
+</script>
+</body>
 </html>
