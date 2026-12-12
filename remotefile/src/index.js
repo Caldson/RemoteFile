@@ -77,7 +77,7 @@ export default {
 
         // ---------- 文件操作 ----------
         if (path === "/api/file") {
-            const allowed = ["GET", "PUT", "DELETE"];
+            const allowed = ["GET", "PUT", "DELETE", "POST"];
             if (!allowed.includes(request.method)) {
                 return json({ ok: false, error: "method_not_allowed" }, 405, request);
             }
