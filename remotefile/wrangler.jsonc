@@ -22,7 +22,7 @@
 	"migrations": [
 		{
 			"new_sqlite_classes": [
-				"MyDurableObject"
+				"RemoteFile"
 			],
 			"tag": "v1"
 		}
