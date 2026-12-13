@@ -24,12 +24,18 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Write CNAME
+        run: |
+          mkdir -p ./remotefile/public
+          echo "remote-file.caldson.us.ci" > ./remotefile/public/CNAME
+
       - name: Push remotefile/public to gh-pages
         uses: peaceiris/actions-gh-pages@v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./remotefile/public
           publish_branch: gh-pages
+          cname: remote-file.caldson.us.ci
           user_name: 'github-actions[bot]'
           user_email: 'github-actions[bot]@users.noreply.github.com'
           commit_message: 'deploy: public -> gh-pages (${{ github.sha }})'

@@ -2,7 +2,7 @@
 
 // 允许跨域调用 API 的来源（站点和 API 同源时可留空不用，但留着方便以后拆子域）
 export const ALLOWED_ORIGINS = new Set([
-    "https://aad.caldson.us.ci",
+    "https://remote-file.caldson.us.ci",
     "https://caldson.us.ci",
     "https://www.caldson.us.ci",
 ]);
